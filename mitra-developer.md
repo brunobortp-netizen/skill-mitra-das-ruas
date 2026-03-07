@@ -161,6 +161,53 @@ cat C:\Users\mitra\Desktop\projetosMitra\mitraapi-validacao\src\main\java\br\com
 grep -r "@GetMapping.*sourceContent" C:\Users\mitra\Desktop\projetosMitra\mitraapi-validacao\src --include="*.java" -l
 ```
 
+### 4. Layout e Responsividade — Regra Obrigatória para Componentes
+
+**SEMPRE consulte a Seção 29 (Layout e Responsividade — SIZESJSON) ANTES de:**
+- **Criar** qualquer componente novo (INSERT em INT_SCREENCOMPONENT)
+- **Alterar** tamanho, posição ou proporção de componentes existentes (UPDATE de SIZESJSON, X, Y, W, H, PBX, PBY, PBW, PBH)
+- **Definir** o campo SIZESJSON de um componente
+
+**Por quê?** O campo `SIZESJSON` possui uma estrutura com dois níveis (propriedades internas `sizes` e propriedades externas como `positionUnit`, `width`, `height`, `centerX`, `centerY`). Usar apenas o nível interno resulta em componentes minúsculos ou mal posicionados.
+
+**Checklist obrigatório:**
+1. Consultar um componente existente na mesma tela (ou em outra tela do projeto) via SELECT para usar como referência de SIZESJSON
+2. Garantir que o JSON contenha AMBOS os níveis: `sizes` (interno) e propriedades externas (`positionUnit`, `width`, `height`, `centerX`, `centerY`)
+3. Validar que `positionUnit` está definido (geralmente `"view"`)
+4. Validar que `width` e `height` externos estão preenchidos com valores percentuais (ex: `"99.880"`, `"50"`)
+5. Para componentes full-screen: usar `width: "99.880"`, `height: "99.460"`, `centerX: 50`, `centerY: 50`
+
+**Query de referência — copiar SIZESJSON de componente existente:**
+```sql
+-- Buscar SIZESJSON de componentes existentes na mesma tela como referência
+SELECT ID, TYPEID, TITLE, SIZESJSON
+FROM INT_SCREENCOMPONENT
+WHERE SCREENID = <SCREEN_ID> AND SIZESJSON IS NOT NULL
+ORDER BY ID
+LIMIT 5;
+```
+
+**Exemplo de SIZESJSON completo e correto (componente full-screen):**
+```json
+{
+  "sizes": {
+    "left": "0px", "top": "0px", "right": "0px", "bottom": "0px",
+    "width": "", "height": "",
+    "minWidth": null, "maxWidth": null, "minHeight": null, "maxHeight": null,
+    "centerY": "", "centerX": ""
+  },
+  "positionUnit": "view",
+  "hide": false,
+  "centerX": 50,
+  "centerY": 50,
+  "height": "99.460",
+  "width": "99.880"
+}
+```
+
+> **ERRO COMUM:** Usar apenas o objeto `sizes` interno sem as propriedades externas (`positionUnit`, `width`, `height`, `centerX`, `centerY`) faz o componente ficar com tamanho minúsculo ou invisível na tela.
+
+
 ---
 
 ## Acesso ao Banco de Dados
