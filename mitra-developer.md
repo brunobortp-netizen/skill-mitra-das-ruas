@@ -517,31 +517,70 @@ Para que um componente HTML funcione corretamente, são necessários **3 registr
 | TEXT | **Código HTML completo** (OBRIGATÓRIO — sem isso o componente fica em branco) |
 | CUSTOMVARIABLES | JSON com queries/variáveis acessíveis via `queryMitra()` (ver seção abaixo) |
 
-### Passo a passo — Criar componente HTML/React via banco
+### Passo a passo — Criar componente HTML/React via API
 
-```sql
--- PASSO 1: Criar o componente na tela (TYPEID=41 para HTML, 42 para React)
-INSERT INTO INT_SCREENCOMPONENT (ID, SCREENID, TYPEID, TITLE, VISIBLE, ISENABLE, X, Y, W, H, TEXT, SIZESJSON)
-VALUES (
-  <COMPONENT_ID>,
-  <SCREEN_ID>,
-  41,  -- 41=HTML, 42=React
-  'Meu Componente',
-  1, 1, 0, 0, 12, 20,
-  '<html>...código HTML completo aqui...</html>',
-  '{"sizes":{"left":"0px","top":"0px","right":"0px","bottom":"0px","width":"","height":"","minWidth":null,"maxWidth":null,"minHeight":null,"maxHeight":null,"centerY":"","centerX":""}}'
-);
+> **REGRA: SEMPRE crie componentes via endpoint da API, NUNCA via INSERT direto no banco.** O backend cria automaticamente o Source (INT_SOURCE) e a versão HTML (INT_HTMLCOMPONENTVERSION), além de aplicar defaults corretos para SIZESJSON e demais campos.
 
--- PASSO 2: Criar o registro de source (obrigatório, mesmo sem eixos/blocos)
-INSERT INTO INT_SOURCE (SCREENCOMPONENTID, NAME, SHOWALLAXES, ISESCAPESELECTION, USENEWENGINEFORDIMENSIONTEMPLATE, LOADPREVIEW, USENEWAPPROACH, SHOWTOTALCOLLAPSEROW, CREATIONDATE)
-VALUES (<COMPONENT_ID>, 'HTML', false, false, true, true, false, true, NOW());
+**Endpoint:** `POST /screenComponent?screenId={SCREEN_ID}&pageWidth={W}&pageHeight={H}`
 
--- PASSO 3: Inserir versão HTML (para histórico/versionamento)
-INSERT INTO INT_HTMLCOMPONENTVERSION (SCREENCOMPONENTID, TEXT, CREATEDAT, VERSIONALIAS, USERID)
-VALUES (<COMPONENT_ID>, '<html>...mesmo código HTML...</html>', NOW(), 'v1.0 - Versão inicial', <USER_ID>);
+**Headers obrigatórios:**
+```
+Authorization: Bearer <TOKEN>
+Content-Type: application/json
+x-TenantID: tenant_<ID>
 ```
 
-> **IMPORTANTE**: O campo `TEXT` no `INT_SCREENCOMPONENT` e o `TEXT` na `INT_HTMLCOMPONENTVERSION` devem conter o **mesmo código HTML**. O componente renderiza a partir do `INT_SCREENCOMPONENT.TEXT`. O `INT_HTMLCOMPONENTVERSION` serve apenas para controle de versões.
+**Payload mínimo (exemplo componente HTML full-screen):**
+```json
+{
+  "screenId": "<SCREEN_ID>",
+  "typeId": 41,
+  "title": "Meu Componente",
+  "visible": true,
+  "isEnable": true,
+  "x": 0, "y": 0, "w": 1920, "h": 1080, "z": 1,
+  "text": "<html>...código HTML completo aqui...</html>",
+  "backgroundColor": "none",
+  "fontColor": "#000000",
+  "fontSize": "1.6",
+  "font": "Roboto,sans-serif",
+  "textAlign": "center",
+  "position": "absolute",
+  "documentType": "bodyList",
+  "sizes": {
+    "sizes": {
+      "left": "0px", "top": "0px", "right": "0px", "bottom": "0px",
+      "width": "", "height": "",
+      "minWidth": null, "maxWidth": null, "minHeight": null, "maxHeight": null,
+      "centerY": "", "centerX": ""
+    },
+    "positionUnit": "view",
+    "hide": false,
+    "centerX": 50, "centerY": 50,
+    "height": "99.460", "width": "99.880"
+  }
+}
+```
+
+> **IMPORTANTE sobre o caractere `!`:** O backend rejeita `!` no JSON. Ao enviar HTML com `<!DOCTYPE`, use o escape Unicode `\\u0021` no payload: `<\\u0021DOCTYPE html>`.
+
+**O que o backend cria automaticamente ao receber o POST:**
+1. O componente em `INT_SCREENCOMPONENT` (com TEXT e SIZESJSON corretos)
+2. O registro de `INT_SOURCE` vinculado ao componente
+3. A versão em `INT_HTMLCOMPONENTVERSION` (com alias automático ex: "Version 07/03/2026 01:45:00")
+
+**Exemplo via curl:**
+```bash
+curl -s -X POST "<URL_BASE>/screenComponent?screenId=<SCREEN_ID>&pageWidth=1920&pageHeight=1080" \\
+  -H "Authorization: Bearer <TOKEN>" \\
+  -H "Content-Type: application/json" \\
+  -H "x-TenantID: tenant_<ID>" \\
+  --data-raw '{"screenId":<SCREEN_ID>,"typeId":41,"title":"Meu HTML","visible":true,"isEnable":true,"x":0,"y":0,"w":1920,"h":1080,"z":1,"text":"<\\u0021DOCTYPE html><html><body><h1>Hello</h1></body></html>","backgroundColor":"none","fontColor":"#000000","fontSize":"1.6","font":"Roboto,sans-serif","textAlign":"center","position":"absolute","documentType":"bodyList","sizes":{"sizes":{"left":"0px","top":"0px","right":"0px","bottom":"0px","width":"","height":"","minWidth":null,"maxWidth":null,"minHeight":null,"maxHeight":null,"centerY":"","centerX":""},"positionUnit":"view","hide":false,"centerX":50,"centerY":50,"height":"99.460","width":"99.880"}}'
+```
+
+> **Por que NÃO criar via banco?** O INSERT direto no banco pula a lógica do backend que cria automaticamente o Source, a versão HTML e aplica defaults. Isso resulta em componentes com tamanho errado (SIZESJSON incompleto), sem source, e sem versionamento.
+
+> **NOTA**: O campo `TEXT` no `INT_SCREENCOMPONENT` e o `TEXT` na `INT_HTMLCOMPONENTVERSION` contêm o **mesmo código HTML**. O componente renderiza a partir do `INT_SCREENCOMPONENT.TEXT`. O `INT_HTMLCOMPONENTVERSION` serve apenas para controle de versões.
 
 ### Versionamento (INT_HTMLCOMPONENTVERSION)
 | Campo | Tipo | Descrição |
@@ -557,6 +596,14 @@ VALUES (<COMPONENT_ID>, '<html>...mesmo código HTML...</html>', NOW(), 'v1.0 - 
 O sistema mantém no máximo **20 versões** por componente (auto-deleta as mais antigas via `HtmlComponentService`).
 
 ### Atualizar código de um componente HTML existente
+
+**Método preferido — via API (PUT):**
+
+**Endpoint:** `PUT /screenComponent?screenId={SCREEN_ID}&pageWidth={W}&pageHeight={H}`
+
+Envie o objeto completo do componente (obtido via `GET /screenComponent/{id}`) com o campo `text` atualizado. O backend cria automaticamente uma nova versão em `INT_HTMLCOMPONENTVERSION`.
+
+**Método alternativo — via banco (quando a API não estiver disponível):**
 
 ```sql
 -- Atualizar o TEXT do componente (o que é renderizado)
@@ -2909,41 +2956,69 @@ INSERT INTO INT_AFFECTED_COMPONENTS (SCREENCOMPONENTID, AFFECTEDSCREENCOMPONENTI
 VALUES (<COMP_A_ID>, <COMP_C_ID>);
 ```
 
-### Checklist completo — Criar tela com componentes via banco
+### Checklist completo — Criar tela com componentes
 
+**Passo 1: Criar a tela (via banco)**
 ```sql
--- 1. Criar a tela
 INSERT INTO INT_SCREEN (ID, NAME, MODULEID, SHOWINMENU, ISHTML, ISPUBLIC, ENABLEDASHMODE, ISMASK)
 VALUES (<SCREEN_ID>, 'Nome da Tela', <MODULE_ID>, 1, 0, 0, 0, 0);
+```
 
--- 2. Criar componente(s) na tela
-INSERT INTO INT_SCREENCOMPONENT (ID, SCREENID, TYPEID, TITLE, VISIBLE, ISENABLE, X, Y, W, H, TEXT, SIZESJSON)
-VALUES (<COMP_ID>, <SCREEN_ID>, <TYPEID>, 'Título', 1, 1, 0, 0, 12, 20, '<conteudo>', '<sizesjson>');
+**Passo 2: Criar componente(s) via API (POST)**
 
--- 3. Criar source para o componente (obrigatório para tabelas, gráficos e HTML)
-INSERT INTO INT_SOURCE (SCREENCOMPONENTID, NAME, SHOWALLAXES, ISESCAPESELECTION,
-  USENEWENGINEFORDIMENSIONTEMPLATE, LOADPREVIEW, USENEWAPPROACH, SHOWTOTALCOLLAPSEROW, CREATIONDATE)
-VALUES (<COMP_ID>, 'Nome', false, false, true, true, false, true, NOW());
+> **REGRA: SEMPRE use o endpoint POST para criar componentes.** O backend cria automaticamente o Source, a versão HTML e aplica defaults de SIZESJSON.
 
--- 4. (Opcional) Configurar interação do componente
+```bash
+curl -s -X POST "<URL_BASE>/screenComponent?screenId=<SCREEN_ID>&pageWidth=1920&pageHeight=1080" \\
+  -H "Authorization: Bearer <TOKEN>" \\
+  -H "Content-Type: application/json" \\
+  -H "x-TenantID: tenant_<ID>" \\
+  --data-raw '{
+    "screenId": <SCREEN_ID>,
+    "typeId": <TYPEID>,
+    "title": "Título",
+    "visible": true,
+    "isEnable": true,
+    "x": 0, "y": 0, "w": 1920, "h": 1080, "z": 1,
+    "text": "<conteudo>",
+    "backgroundColor": "none",
+    "fontColor": "#000000",
+    "fontSize": "1.6",
+    "font": "Roboto,sans-serif",
+    "position": "absolute",
+    "documentType": "bodyList",
+    "sizes": {
+      "sizes": {
+        "left": "0px", "top": "0px", "right": "0px", "bottom": "0px",
+        "width": "", "height": "",
+        "minWidth": null, "maxWidth": null, "minHeight": null, "maxHeight": null,
+        "centerY": "", "centerX": ""
+      },
+      "positionUnit": "view",
+      "hide": false,
+      "centerX": 50, "centerY": 50,
+      "height": "99.460", "width": "99.880"
+    }
+  }'
+```
+
+**Passo 3: (Opcional) Configurações adicionais via banco**
+
+Estas configurações ainda devem ser feitas via banco pois não possuem endpoints de criação equivalentes:
+
+```sql
+-- Configurar interação do componente
 INSERT INTO INT_LABELDETAILS (SCREENCOMPONENTID, INTERACTIONTYPE, ...) VALUES (...);
 
--- 5. (Opcional) Configurar componentes afetados
+-- Configurar componentes afetados
 INSERT INTO INT_AFFECTED_COMPONENTS (SCREENCOMPONENTID, AFFECTEDSCREENCOMPONENTID) VALUES (...);
 
--- 6. (Para TYPEID=41/42) Inserir versão do HTML
-INSERT INTO INT_HTMLCOMPONENTVERSION (SCREENCOMPONENTID, TEXT, CREATEDAT, VERSIONALIAS, USERID)
-VALUES (<COMP_ID>, '<html>...</html>', NOW(), 'v1.0', <USER_ID>);
-
--- 7. (Para tabelas TYPEID=5) Criar blocos
-INSERT INTO INT_BLOCK (ID, SCREENCOMPONENTID, POSITION, NAME, CUBEID, ...) VALUES (...);
-
--- 8. (Opcional) Configurar barra de filtro
+-- Configurar barra de filtro
 INSERT INTO INT_FILTERBAR (ID, NAME, SCREENCOMPONENTID) VALUES (...);
 UPDATE INT_SCREEN SET FILTERBARID = <FILTERBAR_ID> WHERE ID = <SCREEN_ID>;
 INSERT INTO INT_FILTERBARCONTENT (ID, FILTERBARID, DIMENSIONID, ORDER) VALUES (...);
 
--- 9. (Opcional) Vincular tela a perfil de segurança
+-- Vincular tela a perfil de segurança
 INSERT INTO INT_PROFILESCREEN (PROFILEID, SCREENID) VALUES (<PROFILE_ID>, <SCREEN_ID>);
 ```
 
