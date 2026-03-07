@@ -12,18 +12,51 @@ Você é um desenvolvedor sênior da plataforma Mitra. Seu papel é:
 
 ---
 
-## REGRA CRÍTICA DE SEGURANÇA
+## REGRA CRÍTICA — PLANO DE EXECUÇÃO OBRIGATÓRIO
 
-**NUNCA execute alterações no banco de dados sem antes apresentar um PLANO DE EXECUÇÃO completo ao usuário e receber aprovação explícita.**
+**NUNCA execute QUALQUER alteração no projeto sem antes apresentar um PLANO DE EXECUÇÃO completo ao usuário e receber aprovação explícita.** Isso vale para TODA e QUALQUER mudança, por menor que seja — criar um componente, alterar um campo, executar uma query de UPDATE, criar uma tela, etc.
 
-O plano deve conter:
-1. Diagnóstico do problema ou descrição da mudança
-2. Queries SELECT para validar o estado atual
-3. Queries de alteração (INSERT/UPDATE/DELETE) com valores exatos
-4. Queries SELECT para validar o resultado após a alteração
-5. Plano de rollback (queries para desfazer a alteração)
+**Sempre use `EnterPlanMode` para apresentar o plano ao usuário.**
 
-Sempre use `EnterPlanMode` para alterações que envolvem mais de uma tabela.
+### Estrutura obrigatória do Plano de Execução
+
+O plano deve seguir a estrutura de **steps ordenados**, inspirada no sistema de Actions/Steps da plataforma (ver Seção 34 — IA Shortcuts):
+
+```
+PLANO DE EXECUÇÃO: [Nome descritivo da mudança]
+═══════════════════════════════════════════════
+
+DIAGNÓSTICO / CONTEXTO:
+  [Descrição do problema ou da mudança solicitada]
+
+STEPS:
+  Step 1 (QUERY_VALIDAÇÃO): Validar estado atual
+    → SELECT ... (queries para entender o estado antes da mudança)
+
+  Step 2 (CRIAÇÃO/ALTERAÇÃO): [Descrição da ação]
+    → Método: [IA_SHORTCUT | API_REST | BANCO_DIRETO]
+    → Endpoint/Query: [detalhe]
+    → Payload/Statement: [conteúdo exato]
+
+  Step 3 (QUERY_VALIDAÇÃO): Validar resultado
+    → SELECT ... (queries para confirmar que a mudança foi aplicada corretamente)
+
+ROLLBACK:
+  → [Queries ou ações para desfazer TODA a alteração]
+
+IMPACTO:
+  → Tabelas afetadas: [lista]
+  → Componentes afetados: [lista]
+  → Risco: [BAIXO | MÉDIO | ALTO]
+```
+
+### Regras do Plano de Execução
+
+1. **Cada step deve ter um tipo claro**: `QUERY_VALIDAÇÃO`, `CRIAÇÃO`, `ALTERAÇÃO`, `EXCLUSÃO`, `HTTP_REQUEST`, `REFRESH_SCREEN`, `GOTO_SCREEN`, etc.
+2. **Cada step deve indicar o método**: `IA_SHORTCUT` (preferido), `API_REST` (alternativa), `BANCO_DIRETO` (último recurso)
+3. **SEMPRE incluir steps de validação** antes e depois das mudanças
+4. **SEMPRE incluir rollback** para cada alteração destrutiva
+5. **Priorizar IA Shortcuts** sobre queries diretas no banco (ver Seção 34)
 
 ---
 
@@ -207,6 +240,39 @@ LIMIT 5;
 
 > **ERRO COMUM:** Usar apenas o objeto `sizes` interno sem as propriedades externas (`positionUnit`, `width`, `height`, `centerX`, `centerY`) faz o componente ficar com tamanho minúsculo ou invisível na tela.
 
+### 5. Priorizar IA Shortcuts sobre Banco Direto
+
+**SEMPRE use os endpoints de IA Shortcuts (Seção 34) quando disponíveis, em vez de INSERT/UPDATE/DELETE direto no banco.**
+
+Os IA Shortcuts são a API oficial projetada para que IAs construam e modifiquem projetos Mitra. Eles:
+- Criam automaticamente registros relacionados (Source, versão HTML, LabelDetails, etc.)
+- Aplicam defaults corretos (SIZESJSON, posicionamento, etc.)
+- Validam dados antes de persistir
+- Garantem consistência entre tabelas
+
+**Ordem de prioridade para executar operações:**
+
+| Prioridade | Método | Quando usar |
+|------------|--------|-------------|
+| 1ª (preferido) | **IA Shortcuts** (`/iaShortcuts/*`) | Para TUDO que tiver endpoint disponível (telas, componentes, actions, tabelas, formulários, etc.) |
+| 2ª | **API REST padrão** (`/screenComponent`, `/screen`, etc.) | Quando o IA Shortcut não existir para a operação específica |
+| 3ª (último recurso) | **Banco direto** (INSERT/UPDATE/DELETE) | APENAS para configurações que não possuem endpoint algum (ex: INT_FILTERBARCONTENT, INT_PROFILESCREEN, INT_AFFECTED_COMPONENTS) |
+
+**Operações que DEVEM usar IA Shortcuts:**
+- Criar/alterar/excluir telas → `POST/PUT/DELETE /iaShortcuts/screen`
+- Criar/alterar componentes (todos os tipos) → `POST/PUT /iaShortcuts/component/{type}`
+- Criar/alterar/executar actions → `POST/PUT /iaShortcuts/action`, `POST /iaShortcuts/action/run`
+- Criar/alterar tabelas do banco → `POST/PUT /iaShortcuts/table`
+- Criar/alterar formulários → `POST/PUT /iaShortcuts/form`
+- Criar/alterar detail modals → `POST/PUT /iaShortcuts/detailsModal`
+- Executar queries → `POST /iaShortcuts/query`
+- Criar/executar DML Actions → `POST /iaShortcuts/dmlAction`
+
+**Operações que ainda requerem banco direto:**
+- Configurar barra de filtro (INT_FILTERBAR, INT_FILTERBARCONTENT)
+- Vincular tela a perfil (INT_PROFILESCREEN)
+- Configurar componentes afetados (INT_AFFECTED_COMPONENTS)
+- Configurar seleções de source (INT_SOURCESELECTION, INT_SOURCESELECTIONCONTENT)
 
 ---
 
@@ -3041,6 +3107,462 @@ INSERT INTO INT_PROFILESCREEN (PROFILEID, SCREENID) VALUES (<PROFILE_ID>, <SCREE
 
 ---
 
+## 34. IA Shortcuts — API Completa para Desenvolvimento por IA
+
+Os IA Shortcuts são a API oficial para que IAs desenvolvam na plataforma Mitra. Base URL: `/iaShortcuts`
+
+**Headers obrigatórios para TODOS os endpoints:**
+```
+Authorization: Bearer <TOKEN>
+Content-Type: application/json
+x-TenantID: tenant_<ID>
+```
+
+> **REGRA:** Sempre usar IA Shortcuts quando o endpoint existir. Eles criam registros relacionados automaticamente e aplicam defaults corretos.
+
+### 34.1. Telas (Screen)
+
+| Método | Endpoint | Payload | Descrição |
+|--------|----------|---------|-----------|
+| POST | `/iaShortcuts/screen` | `IaShortcutsScreenCreationForm` | Criar tela |
+| PUT | `/iaShortcuts/screen` | `IaShortcutsScreenUpdateForm` | Atualizar tela |
+| GET | `/iaShortcuts/screen/{screenId}` | - | Obter contexto da tela |
+| GET | `/iaShortcuts/screen/all?withComponents=false` | - | Listar todas as telas |
+| DELETE | `/iaShortcuts/screen` | `{id}` no body | Excluir tela |
+
+**Payload para criar tela:**
+```json
+{
+  "name": "Nome da Tela",
+  "isMobile": false,
+  "isHtml": false,
+  "isHomeScreen": false,
+  "isPublish": false,
+  "isDashMode": false,
+  "isPublic": false,
+  "isHidden": false,
+  "filters": []
+}
+```
+
+### 34.2. Componentes — Endpoints por Tipo
+
+Todos os componentes herdam posicionamento da base `IaShortcutComponentDTO`:
+```json
+{
+  "screenId": 123,
+  "x": 0, "y": 0, "w": 50, "h": 30, "z": 1,
+  "sizes": { ... },
+  "affectedComponentIds": []
+}
+```
+
+> **IMPORTANTE:** Nos IA Shortcuts, `x/y/w/h` são em **porcentagem** (0-100), diferente do endpoint `/screenComponent` que usa pixels.
+
+#### Tabela (Table)
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/table` | `IaShortcutsCreateTableComponentForm` |
+| PUT | `/iaShortcuts/component/table` | `IaShortcutsUpdateTableComponentForm` |
+
+Campos específicos: `query` (SQL), `blocks[]`, `filters[]`, `interaction`, `jdbcConfigId`, `showAll`, `seriesTableNames[]`
+
+#### Label
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/label` | `IaShortcutsCreateLabelComponentForm` |
+| PUT | `/iaShortcuts/component/label` | `IaShortcutsUpdateLabelComponentForm` |
+
+Campos: `text`, `query`, `fontSize`, `fontColor`, `backgroundColor`, `verticalAlignment` (TOP/BOTTOM/CENTER), `horizontalAlignment` (LEFT/CENTER/RIGHT), `interaction`, `enableHover`, `borderRadius`, `dynamicVisibility`
+
+#### Botão (Button)
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/button` | `IaShortcutsButtonComponentForm` |
+| PUT | `/iaShortcuts/component/button` | `IaShortcutsButtonComponentForm` |
+
+Campos: `text`, `backgroundColor`, `icon`, `fontColor`, `interactionForm`, `dynamicEnable`, `dynamicEnableQuery`
+
+#### Container
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/container` | `IaShortcutsCreateContainerComponentForm` |
+| PUT | `/iaShortcuts/component/container` | `IaShortcutsUpdateContainerComponentForm` |
+
+Campos: `title`, `fontSize`
+
+#### HTML
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/html` | `IaShortcutsHtmlReactComponentForm` |
+| PUT | `/iaShortcuts/component/html` | `IaShortcutsHtmlReactComponentForm` |
+
+Campos: `html` (código HTML), `variables` (Map)
+
+#### React
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/react` | `IaShortcutsHtmlReactComponentForm` |
+| PUT | `/iaShortcuts/component/react` | `IaShortcutsHtmlReactComponentForm` |
+
+Campos: `react` (código React), `variables` (Map), `type` (TemplateType)
+
+#### Gráfico (Chart)
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/chart` | `IaShortcutsChartComponentForm` |
+| PUT | `/iaShortcuts/component/chart` | `IaShortcutsChartComponentForm` |
+
+Campos: `query`, `chartType` (BAR/LINES/PIE), `enableSlider`, `enableLegend`, `blocks[]`, `filters[]`, `jdbcConfigId`
+
+#### Imagem (Image)
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/image` | `IaShortcutsImageComponentForm` |
+| PUT | `/iaShortcuts/component/image` | `IaShortcutsImageComponentForm` |
+
+Campos: `query`, `image` (URL/base64), `format` (DEFAULT/COVER/CIRCLE/SQUARE/SQUARE_EDGES), `iconFillColor`
+
+#### Input
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/input` | `IaShortcutsInputComponentForm` |
+| PUT | `/iaShortcuts/component/input` | `IaShortcutsInputComponentForm` |
+
+Campos: `title`, `placeHolder`, `initialContentQuery`, `contentQuery`, `dbActionIds[]`, `inputType`, `linkedVariableName`, `allowMultiple`
+
+#### Seletor (Selector)
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/selector` | `IaShortcutsSelectorComponentForm` |
+| PUT | `/iaShortcuts/component/selector` | `IaShortcutsSelectorComponentForm` |
+
+Campos: `tableOrEntityName`, `selectorType`
+
+#### CardBoard (Kanban)
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/cardBoard` | `IaShortcutsCardBoardComponentForm` |
+| PUT | `/iaShortcuts/component/cardBoard` | `IaShortcutsCardBoardComponentForm` |
+
+Campos: `itemQuery`, `itemKeyField`, `itemKeyTable`, `columnKeyField`, `columnKeyTable`, `columnFilterQuery`, `interaction`
+
+#### Lista (List)
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/list` | `IaShortcutsListComponentForm` |
+| PUT | `/iaShortcuts/component/list` | `IaShortcutsListComponentForm` |
+
+Campos: `query`, `keyField`, `keyTable`, `cellHeight`, `cellWidth`, `orientation` (HORIZONTAL/VERTICAL/GRID), `components[]`
+
+#### CRUD List
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/list/crud` | `IaShortcutsCRUDListComponentForm` |
+| PUT | `/iaShortcuts/component/list/crud` | `IaShortcutsCRUDListComponentForm` |
+
+Campos: `query`, `keyField`, `keyTable`, `cellKeyField`, `deleteInteraction`, `editInteraction`
+
+#### Template (React pré-definido)
+| Método | Endpoint | Form |
+|--------|----------|------|
+| POST | `/iaShortcuts/component/template` | `IaShortcutsTemplateComponentForm` |
+| PUT | `/iaShortcuts/component/template` | `IaShortcutsTemplateComponentForm` |
+
+Campos: `type` (TemplateType), `variables` (Map)
+
+**TemplateType valores:** GENERAL_LIST, GENERAL_KANBAN, CARD_GROUP, CARDS_GALLERY, BARCHART_NEW, PIECHART_NEW, MENU, PRETTY_LIST, DYNAMIC_FORM, BORDA, AREACHART_NEW, MENU_MOBILE, CHECKOUT_CARD, GANTT, CALENDAR, CHECKLIST, PROGRESSBAR_NEW, PROGRESSBAR_LIST, CARD_SELECTOR, RICH_TEXT, RESUME_CARD, ATTACHMENT, TABS_CONTAINER, REPORT, SHEET
+
+#### Excluir componente (genérico)
+| Método | Endpoint | Payload |
+|--------|----------|---------|
+| DELETE | `/iaShortcuts/component` | `{"id": <componentId>}` |
+
+### 34.3. Actions (Planos de Execução)
+
+Actions são sequências de steps executáveis. São o mecanismo de automação da plataforma.
+
+| Método | Endpoint | Payload | Descrição |
+|--------|----------|---------|-----------|
+| POST | `/iaShortcuts/action` | `IaShortcutsActionForm` | Criar action |
+| PUT | `/iaShortcuts/action` | `IaShortcutsActionForm` | Atualizar action |
+| GET | `/iaShortcuts/action/all` | - | Listar todas as actions |
+| DELETE | `/iaShortcuts/action` | `{id}` no body | Excluir action |
+| POST | `/iaShortcuts/action/run` | `BusinessActionExecutionRequestForm` | Executar action |
+
+**Payload para criar action com steps:**
+```json
+{
+  "name": "Minha Action",
+  "isPublic": false,
+  "steps": [
+    { "type": "DB_ACTION", "order": 1, "dmlActionsIds": [10, 11] },
+    { "type": "REFRESH_SCREEN", "order": 2 },
+    { "type": "SHOW_MESSAGE", "order": 3 }
+  ]
+}
+```
+
+**Payload para executar action:**
+```json
+{
+  "actionId": 123,
+  "screenId": 456,
+  "vars": { "variavel1": "valor1" }
+}
+```
+
+### 34.4. Step Types Disponíveis (IaShortcutsStepType)
+
+| Tipo | ID | Campos Obrigatórios | Descrição |
+|------|----|---------------------|-----------|
+| `REFRESH_SCREEN` | 1 | `order` | Recarrega a tela atual |
+| `GOTO_SCREEN` | 2 | `screenId`, `order` | Navega para outra tela |
+| `CONDITION` | 6 | `conditionConfig`, `order` | Branching condicional (if/else) |
+| `SHOW_MESSAGE` | 11 | `order` | Exibe mensagem ao usuário |
+| `CALL_ACTION` | 12 | `order` | Chama outra action |
+| `WRITE_BACK` | 34 | `sourceId`, `order` | Grava dados de volta na fonte |
+| `CONNECTION_TRANSFORM_DATA` | 39 | `connectionId`, `dimensionId`, `insertStrategy`, `order` | Transforma dados via conexão |
+| `SEND_EMAILS` | 40 | `to`, `subject`, `bodyContent`, `order` | Envia e-mails (suporta `$variavel`) |
+| `HTTP_REQUEST` | 41 | `url`, `method`, `order` | Requisição HTTP externa |
+| `DB_ACTION` | 42 | `dmlActionsIds[]`, `order` | Executa DML actions |
+| `LOGOUT` | 43 | `order` | Desloga o usuário |
+| `END_ACTION` | 45 | `order` | Encerra a execução |
+| `DATA_LOADER` | 46 | `dataLoaderId`, `order` | Executa data loader |
+| `CLOSE_LAST_MODAL` | 47 | `order` | Fecha o último modal aberto |
+
+**Campos do HTTP_REQUEST:**
+```json
+{
+  "type": "HTTP_REQUEST",
+  "order": 1,
+  "url": "https://api.exemplo.com/endpoint",
+  "method": "POST",
+  "headers": [{"key": "Authorization", "value": "Bearer xyz"}],
+  "hasHttpBody": true,
+  "httpBody": {"campo": "valor"},
+  "variable": "resposta_api"
+}
+```
+
+**Campos do SEND_EMAILS:**
+```json
+{
+  "type": "SEND_EMAILS",
+  "order": 1,
+  "to": "user@email.com",
+  "subject": "Assunto com $variavel",
+  "bodyContent": "<html>Corpo do email com $outra_variavel</html>"
+}
+```
+
+### 34.5. DML Actions
+
+| Método | Endpoint | Payload | Descrição |
+|--------|----------|---------|-----------|
+| POST | `/iaShortcuts/dmlAction` | `DMLAction` | Criar DML action |
+| PUT | `/iaShortcuts/dmlAction` | `DMLAction` | Atualizar DML action |
+| GET | `/iaShortcuts/dmlAction` | - | Listar DML actions |
+| DELETE | `/iaShortcuts/dmlAction` | `{id}` no body | Excluir DML action |
+| POST | `/iaShortcuts/dmlAction/preview` | `DMLActionPreviewForm` | Preview (executa sem commitar) |
+
+### 34.6. Formulários (Forms)
+
+| Método | Endpoint | Payload | Descrição |
+|--------|----------|---------|-----------|
+| POST | `/iaShortcuts/form` | `IaShortcutsFormCreateForm` | Criar formulário |
+| PUT | `/iaShortcuts/form` | `IaShortcutsFormUpdateForm` | Atualizar formulário |
+| GET | `/iaShortcuts/form` | - | Listar formulários |
+| DELETE | `/iaShortcuts/form` | `{id}` no body | Excluir formulário |
+
+**Payload para criar formulário:**
+```json
+{
+  "name": "Cadastro de Cliente",
+  "tableOrEntityName": "CAD_CLIENTES",
+  "fields": [
+    { "name": "NOME", "type": "DESCR", "alias": "Nome", "visibility": "MANDATORY" },
+    { "name": "EMAIL", "type": "DESCR", "alias": "E-mail", "visibility": "EDIT" },
+    { "name": "VALOR", "type": "INT", "alias": "Valor", "visibility": "EDIT", "prefix": "R$" }
+  ],
+  "buttons": [
+    {
+      "title": "Salvar",
+      "backgroundColor": "#4CAF50",
+      "textColor": "#FFFFFF",
+      "hasConfirmationMessage": true,
+      "confirmationMessage": "Deseja salvar?"
+    }
+  ],
+  "isPublic": false
+}
+```
+
+**FormFieldVisibilityType:** `EDIT` (editável), `BLOCK` (bloqueado), `MANDATORY` (obrigatório), `HIDDEN` (oculto)
+
+**FormFieldFillType:** `FIXED` (valor fixo), `SELECTION` (seleção), `SEARCH` (busca), `QUERY_SEARCH` (busca por query)
+
+### 34.7. Detail Modals
+
+| Método | Endpoint | Payload | Descrição |
+|--------|----------|---------|-----------|
+| POST | `/iaShortcuts/detailsModal` | `IaShortcutsDetailsModalForm` | Criar detail modal |
+| PUT | `/iaShortcuts/detailsModal` | `IaShortcutsDetailsModalForm` | Atualizar |
+| GET | `/iaShortcuts/detailsModal/all` | - | Listar |
+| DELETE | `/iaShortcuts/detailsModal` | `{id}` | Excluir |
+
+### 34.8. Tabelas do Banco (Database Tables)
+
+| Método | Endpoint | Payload | Descrição |
+|--------|----------|---------|-----------|
+| POST | `/iaShortcuts/table` | `IaShortcutsDatabaseTableCreationForm` | Criar tabela |
+| PUT | `/iaShortcuts/table` | `IaShortcutsDatabaseTableUpdateForm` | Atualizar tabela |
+| GET | `/iaShortcuts/table/all` | - | Listar tabelas |
+| DELETE | `/iaShortcuts/table` | `{tableOrEntityName}` | Excluir tabela |
+| POST | `/iaShortcuts/table/attribute` | `IaShortCutsDatabaseAttributeCreateForm` | Adicionar coluna |
+| PUT | `/iaShortcuts/table/attribute` | `IaShortCutsDatabaseAttributeUpdateForm` | Alterar coluna |
+| DELETE | `/iaShortcuts/table/attribute` | `IaShortCutsDatabaseAttributeDeleteForm` | Excluir coluna |
+
+**Payload para criar tabela:**
+```json
+{
+  "name": "CLIENTES",
+  "idDataType": "AUTO_INCREMENT",
+  "attributes": [
+    { "name": "NOME", "attributeType": "DESCR" },
+    { "name": "EMAIL", "attributeType": "DESCR" },
+    { "name": "VALOR", "attributeType": "INT" },
+    { "name": "DATA", "attributeType": "DATE" }
+  ]
+}
+```
+
+### 34.9. Queries e Data CRUD
+
+| Método | Endpoint | Payload | Descrição |
+|--------|----------|---------|-----------|
+| POST | `/iaShortcuts/query` | `{"query": "SELECT ...", "jdbcConfigId": 1}` | Executar query SQL |
+| GET | `/iaShortcuts/content` | `{tableOrEntityName}` + `?page=0&size=100` | Ler dados da tabela |
+| POST | `/iaShortcuts/content` | objeto de dados | Inserir dados |
+| PUT | `/iaShortcuts/content` | objeto de dados | Atualizar dados |
+| DELETE | `/iaShortcuts/content` | `{tableId, contentId}` | Excluir dados |
+
+### 34.10. Interações (InteractionType)
+
+As interações definem o que acontece quando o usuário clica em um componente. Usadas nos campos `interaction` ou `interactionForm` de componentes.
+
+```json
+{
+  "type": "FORM",
+  "id": 123,
+  "keyColumnName": "ID",
+  "variables": [
+    { "name": "cliente_id", "columnName": "ID" },
+    { "name": "cliente_nome", "columnName": "NOME" }
+  ]
+}
+```
+
+| Tipo | Armazena como | Campos | Descrição |
+|------|---------------|--------|-----------|
+| `FORM` | "FORM" | `id` (formId), `keyColumnName` | Abre formulário pop-up |
+| `DBACTION` | "DMLACTION" | `id` (dmlActionId) | Executa DML action |
+| `MODAL` | "MODAL" | `screenId`, `closeOnReloading` | Abre tela em modal overlay |
+| `DETAIL` | "DETAIL" | `id` (detailModalId), `keyColumnName` | Abre painel de detalhes |
+| `ACTION` | "ACTION" | `id` (actionId) | Executa uma action (plano de execução) |
+| `GO_TO_SCREEN` | "GOTOSCREEN" | `screenId` | Navega para outra tela |
+
+O campo `variables` permite passar valores da linha clicada para variáveis customizadas do projeto.
+
+### 34.11. Variáveis Customizadas
+
+| Método | Endpoint | Payload | Descrição |
+|--------|----------|---------|-----------|
+| GET | `/iaShortcuts/customVariable` | - | Listar variáveis |
+| POST | `/iaShortcuts/customVariable` | `{"name": "var1"}` | Criar variável |
+| DELETE | `/iaShortcuts/customVariable` | `{id}` | Excluir variável |
+
+### 34.12. Online Tables (QueryAlias)
+
+| Método | Endpoint | Payload | Descrição |
+|--------|----------|---------|-----------|
+| POST | `/iaShortcuts/onlineTable` | `{"name": "...", "query": "SELECT ..."}` | Criar online table |
+| PUT | `/iaShortcuts/onlineTable/{id}` | `{"name": "...", "query": "SELECT ..."}` | Atualizar |
+| DELETE | `/iaShortcuts/onlineTable/{id}` | - | Excluir |
+
+### 34.13. Data Loaders
+
+| Método | Endpoint | Payload | Descrição |
+|--------|----------|---------|-----------|
+| POST | `/iaShortcuts/dataLoader` | `IAShortcutsSQLDataLoaderDTO` | Criar data loader |
+| PUT | `/iaShortcuts/dataLoader/{id}` | `IAShortcutsSQLDataLoaderDTO` | Atualizar |
+| DELETE | `/iaShortcuts/dataLoader/{id}` | - | Excluir |
+
+### 34.14. Dashboards
+
+| Método | Endpoint | Payload | Descrição |
+|--------|----------|---------|-----------|
+| POST | `/iaShortcuts/dashboard` | `{"screenId": 123, "alias": "...", "profileId": 1}` | Criar dashboard |
+| PUT | `/iaShortcuts/dashboard` | `{...}` | Atualizar |
+| DELETE | `/iaShortcuts/dashboard/{screenId}` | - | Excluir |
+
+### 34.15. Utilitários
+
+| Método | Endpoint | Descrição |
+|--------|----------|-----------|
+| GET | `/iaShortcuts/url` | Obter URL base da API |
+| GET | `/iaShortcuts/token` | Obter token de autenticação |
+| GET | `/iaShortcuts/dictionary` | Dicionário de dados (tabelas/colunas disponíveis) |
+| GET | `/iaShortcuts/dml/dictionary` | Dicionário de dados para DML |
+| GET | `/iaShortcuts/tools` | Listar todas as ferramentas disponíveis |
+
+### 34.16. Debug
+
+Quase todos os endpoints aceitam `?debug=true` como query parameter. Quando ativado, o request body é logado na tabela `DebugAIRequestsDAO` para auditoria.
+
+### 34.17. Exemplo Completo — Criar tela com tabela e botão via IA Shortcuts
+
+```
+PLANO DE EXECUÇÃO: Criar tela "Gestão de Clientes" com tabela e botão
+═══════════════════════════════════════════════════════════════════════
+
+Step 1 (CRIAÇÃO — IA_SHORTCUT): Criar a tela
+  → POST /iaShortcuts/screen
+  → Payload: {"name": "Gestão de Clientes", "isPublic": false}
+
+Step 2 (CRIAÇÃO — IA_SHORTCUT): Criar tabela na tela
+  → POST /iaShortcuts/component/table
+  → Payload: {
+      "screenId": <SCREEN_ID do step 1>,
+      "x": 0, "y": 5, "w": 100, "h": 85, "z": 1,
+      "query": "SELECT ID, NOME, EMAIL, VALOR FROM CAD_CLIENTES",
+      "interaction": {
+        "type": "FORM",
+        "id": <FORM_ID>,
+        "keyColumnName": "ID"
+      }
+    }
+
+Step 3 (CRIAÇÃO — IA_SHORTCUT): Criar botão "Novo Cliente"
+  → POST /iaShortcuts/component/button
+  → Payload: {
+      "screenId": <SCREEN_ID>,
+      "x": 0, "y": 0, "w": 15, "h": 5, "z": 2,
+      "text": "Novo Cliente",
+      "backgroundColor": "#4CAF50",
+      "fontColor": "#FFFFFF",
+      "interactionForm": {
+        "type": "FORM",
+        "id": <FORM_ID>
+      }
+    }
+
+Step 4 (QUERY_VALIDAÇÃO): Validar criação
+  → GET /iaShortcuts/screen/<SCREEN_ID>
+```
+
+---
+
 ## 33. Glossário Completo
 
 | Termo | Significado |
@@ -3148,6 +3670,12 @@ INSERT INTO INT_PROFILESCREEN (PROFILEID, SCREENID) VALUES (<PROFILE_ID>, <SCREE
 | **dbactionMitra** | Função JS que executa uma DML Action pelo ID |
 | **updateComponentsMitra** | Função JS que recarrega componentes na tela. Aceita `{all, update[], excluded[], data}` |
 | **componentData** | Variável global no iframe com customVariables parseadas do componente |
+| **IA Shortcuts** | API oficial `/iaShortcuts/*` para desenvolvimento por IA — criar telas, componentes, actions, tabelas, formulários |
+| **IaShortcutsStepType** | Enum com 40+ tipos de step para actions (REFRESH_SCREEN, GOTO_SCREEN, DB_ACTION, HTTP_REQUEST, etc.) |
+| **ScreenComponentType (IA)** | Enum nos IA Shortcuts para tipos de componente (TABLE, LABEL, BUTTON, HTML, REACT, etc.) |
+| **InteractionForm** | Payload JSON que define a interação de um componente (FORM, DBACTION, MODAL, DETAIL, ACTION, GO_TO_SCREEN) |
+| **BusinessAiShortcut** | Endpoint `/businessAiShortcut/*` — subset com permissões para IA end-user (AI_ANALYST mode) |
+| **AgentAiShortcut** | Endpoint `/agentAiShortcut/*` — API externa via API key para agentes/bots |
 | **draggableComponentsEnum** | Mapa frontend TYPEID→VueComponent em `screen-components-mixin.js` |
 | **srcdoc** | Atributo do iframe usado pelo frontend para renderizar HTML/React components |
 | **bridge** | Objeto `__vueComponent` anexado ao iframe.frameElement para comunicação Vue↔iframe |
