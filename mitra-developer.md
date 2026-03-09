@@ -3960,6 +3960,252 @@ WHERE db.SCREENCOMPONENTID = <COMPONENT_ID>;
 
 ---
 
+## 38. Investigação de Erros — Logs de Execução e Fila de Actions
+
+### 38.1. Metodologia de Investigação Proativa
+
+**REGRA:** Antes de perguntar qualquer coisa ao usuário, sempre investigue primeiro:
+1. Analise os componentes da tela envolvida (INT_SCREENCOMPONENT)
+2. Verifique as interações vinculadas (INT_INTERACTION, INT_INTERACTIONSTEP)
+3. Analise as DML Actions referenciadas (INT_DMLACTION → STATEMENT)
+4. Analise os steps de Actions referenciadas (INT_ACTIONSTEP)
+5. Consulte os logs de execução (tabelas abaixo)
+6. Só então faça perguntas **direcionadas** ao usuário
+
+**Ao receber um relato de erro:**
+- Peça evidências: prints, arquivos, relatos do usuário final
+- Peça o usuário/horário aproximado da execução com erro
+- Analise o SQL da DML (STATEMENT) para entender a lógica antes de perguntar regras de negócio
+- Cruze logs com componentes para identificar a origem do problema
+
+### 38.2. Logs de Execução de DML Actions (INT_DMLACTIONEXECUTIONLOG)
+
+Toda DML Action executada gera um registro nesta tabela. **Retenção: 7 dias** (limpeza automática via `cleanupOldLogs`).
+
+| Coluna | Tipo | Descrição |
+|--------|------|-----------|
+| ID | BIGINT (PK) | Auto-increment |
+| DMLACTIONID | BIGINT (FK) | ID da DML Action executada |
+| STATEMENT | TEXT | SQL template original (com placeholders `${}`) |
+| FILLEDSTATEMENT | TEXT | **SQL real executado** (placeholders substituídos por valores) |
+| SCREENCOMPONENTID | BIGINT | Componente que disparou a execução |
+| JDBCCONNECTIONCONFIGID | BIGINT | Conexão JDBC usada |
+| EXECUTIONRESULT | VARCHAR | `SUCCESS` ou `ERROR` |
+| ERRORMESSAGE | TEXT | Mensagem de erro (null se sucesso) |
+| EXECUTIONTIMEMS | BIGINT | Tempo de execução em milissegundos |
+| AFFECTEDROWS | INT | Número de linhas afetadas |
+| USERID | BIGINT | Usuário que executou |
+| EXECUTEDAT | DATETIME | Data/hora da execução |
+
+#### Queries úteis — DML Logs
+
+```sql
+-- Ver últimas execuções com erro de uma DML Action
+SELECT del.ID, del.DMLACTIONID, del.EXECUTIONRESULT, del.ERRORMESSAGE,
+       del.FILLEDSTATEMENT, del.USERID, del.EXECUTEDAT, del.EXECUTIONTIMEMS
+FROM INT_DMLACTIONEXECUTIONLOG del
+WHERE del.DMLACTIONID = <DML_ACTION_ID>
+  AND del.EXECUTIONRESULT = 'ERROR'
+ORDER BY del.EXECUTEDAT DESC
+LIMIT 20;
+
+-- Ver execuções de um usuário específico em um período
+SELECT del.ID, del.DMLACTIONID, da.NAME AS DML_NAME, del.EXECUTIONRESULT,
+       del.ERRORMESSAGE, del.FILLEDSTATEMENT, del.EXECUTEDAT
+FROM INT_DMLACTIONEXECUTIONLOG del
+JOIN INT_DMLACTION da ON da.ID = del.DMLACTIONID
+WHERE del.USERID = <USER_ID>
+  AND del.EXECUTEDAT >= '<DATA_INICIO>'
+ORDER BY del.EXECUTEDAT DESC;
+
+-- Ver o SQL real que foi executado (para debugar valores)
+SELECT del.FILLEDSTATEMENT, del.ERRORMESSAGE, del.EXECUTEDAT
+FROM INT_DMLACTIONEXECUTIONLOG del
+WHERE del.DMLACTIONID = <DML_ACTION_ID>
+ORDER BY del.EXECUTEDAT DESC
+LIMIT 1;
+
+-- Resumo de erros por DML Action (últimos 7 dias)
+SELECT del.DMLACTIONID, da.NAME,
+       COUNT(*) AS total,
+       SUM(CASE WHEN del.EXECUTIONRESULT = 'ERROR' THEN 1 ELSE 0 END) AS errors
+FROM INT_DMLACTIONEXECUTIONLOG del
+JOIN INT_DMLACTION da ON da.ID = del.DMLACTIONID
+GROUP BY del.DMLACTIONID, da.NAME
+HAVING errors > 0
+ORDER BY errors DESC;
+```
+
+**Dica:** O campo `FILLEDSTATEMENT` é o mais valioso para debug — mostra exatamente o SQL que foi enviado ao banco, com todos os valores já substituídos. Compare com o `STATEMENT` (template) para entender quais variáveis foram passadas.
+
+### 38.3. Log de Metadados de DML Actions (INT_DMLACTIONMETADATALOG)
+
+Registra alterações CREATE/UPDATE/DELETE na **configuração** das DML Actions (não execução):
+
+| Coluna | Tipo | Descrição |
+|--------|------|-----------|
+| ID | BIGINT (PK) | Auto-increment |
+| DMLACTIONID | BIGINT | ID da DML Action alterada |
+| ACTION | VARCHAR | `CREATE`, `UPDATE` ou `DELETE` |
+| PREVIOUSSTATE | JSON | Estado anterior (JSON completo) |
+| NEWSTATE | JSON | Novo estado (JSON completo) |
+| USERID | BIGINT | Quem fez a alteração |
+| TIMESTAMP | DATETIME | Quando foi alterada |
+
+```sql
+-- Ver histórico de alterações de uma DML Action
+SELECT dml.ACTION, dml.PREVIOUSSTATE, dml.NEWSTATE, dml.USERID, dml.TIMESTAMP
+FROM INT_DMLACTIONMETADATALOG dml
+WHERE dml.DMLACTIONID = <DML_ACTION_ID>
+ORDER BY dml.TIMESTAMP DESC;
+```
+
+### 38.4. Logs de Execução de Actions
+
+#### INT_ACTIONLOG — Registro de execução
+| Coluna | Descrição |
+|--------|-----------|
+| ID | PK da execução |
+| ACTIONID | FK para INT_ACTION |
+| USERID | Quem executou |
+| EXECUTIONDATE | Data/hora de início |
+
+#### INT_ACTIONLOGCONTENT — Detalhes por step
+| Coluna | Descrição |
+|--------|-----------|
+| ID | PK |
+| ACTIONLOGID | FK para INT_ACTIONLOG |
+| STEPID | FK para INT_ACTIONSTEP |
+| STEPTYPEID | Tipo do step (ver IaShortcutsStepType) |
+| STATE | `DONE` ou `INTERRUPTED` |
+| INITEXECUTIONDATE | Início do step |
+| ENDEXECUTIONDATE | Fim do step |
+| TRIES | Número de tentativas |
+| SELECTIONS | JSON com seleções no momento da execução |
+
+#### INT_ACTIONINEXECUTION — Actions quebradas
+| Coluna | Descrição |
+|--------|-----------|
+| EXECUTIONID | ID da execução |
+| ACTIONNAME | Nome da action |
+| BROKENSTEP | Step que falhou |
+| BROKENDATE | Data da falha |
+| STEPTYPE | Tipo do step que quebrou |
+
+#### Queries úteis — Action Logs
+
+```sql
+-- Ver execuções recentes de uma action
+SELECT al.ID, al.ACTIONID, al.USERID, al.EXECUTIONDATE
+FROM INT_ACTIONLOG al
+WHERE al.ACTIONID = <ACTION_ID>
+ORDER BY al.EXECUTIONDATE DESC
+LIMIT 20;
+
+-- Ver detalhes dos steps de uma execução
+SELECT alc.STEPID, ast.NAME AS STEP_NAME, alc.STEPTYPEID, alc.STATE,
+       alc.INITEXECUTIONDATE, alc.ENDEXECUTIONDATE, alc.TRIES
+FROM INT_ACTIONLOGCONTENT alc
+JOIN INT_ACTIONSTEP ast ON ast.ID = alc.STEPID
+WHERE alc.ACTIONLOGID = <ACTION_LOG_ID>
+ORDER BY alc.INITEXECUTIONDATE;
+
+-- Encontrar o step que falhou (STATE = INTERRUPTED)
+SELECT alc.STEPID, ast.NAME, alc.STEPTYPEID, alc.STATE, alc.TRIES,
+       alc.INITEXECUTIONDATE, alc.ENDEXECUTIONDATE
+FROM INT_ACTIONLOGCONTENT alc
+JOIN INT_ACTIONSTEP ast ON ast.ID = alc.STEPID
+WHERE alc.ACTIONLOGID = <ACTION_LOG_ID>
+  AND alc.STATE = 'INTERRUPTED';
+
+-- Ver actions que quebraram recentemente
+SELECT aie.EXECUTIONID, aie.ACTIONNAME, aie.BROKENSTEP, aie.BROKENDATE, aie.STEPTYPE
+FROM INT_ACTIONINEXECUTION aie
+ORDER BY aie.BROKENDATE DESC
+LIMIT 20;
+
+-- Diagnóstico completo: action + steps + log
+SELECT a.ID AS ACTION_ID, a.NAME AS ACTION_NAME,
+       al.ID AS LOG_ID, al.USERID, al.EXECUTIONDATE,
+       alc.STEPID, ast.NAME AS STEP_NAME, alc.STATE, alc.STEPTYPEID
+FROM INT_ACTION a
+JOIN INT_ACTIONLOG al ON al.ACTIONID = a.ID
+JOIN INT_ACTIONLOGCONTENT alc ON alc.ACTIONLOGID = al.ID
+JOIN INT_ACTIONSTEP ast ON ast.ID = alc.STEPID
+WHERE a.ID = <ACTION_ID>
+ORDER BY al.EXECUTIONDATE DESC, alc.INITEXECUTIONDATE;
+```
+
+### 38.5. Outros Logs Relevantes
+
+| Tabela | O que registra | Campos-chave de erro |
+|--------|----------------|---------------------|
+| INT_AUTOMATIONEXECUTION | Execução de automações (cubos automáticos) | ERRORMESSAGE, STACKTRACE |
+| INT_SERVERFUNCTIONEXECUTION | Execução de Server Functions | ERROR, LOGS, INPUT/OUTPUT (JSON) |
+| INT_DATALOADER_EXECUTION | Execução de cargas de dados | STATUS, EXECUTION_JSON |
+
+```sql
+-- Automações com erro
+SELECT ae.ID, ae.ERRORMESSAGE, ae.STACKTRACE, ae.EXECUTEDAT
+FROM INT_AUTOMATIONEXECUTION ae
+WHERE ae.ERRORMESSAGE IS NOT NULL
+ORDER BY ae.EXECUTEDAT DESC LIMIT 10;
+
+-- Server Functions com erro
+SELECT sfe.ID, sfe.ERROR, sfe.LOGS, sfe.INPUTJSON, sfe.OUTPUTJSON
+FROM INT_SERVERFUNCTIONEXECUTION sfe
+WHERE sfe.ERROR IS NOT NULL
+ORDER BY sfe.ID DESC LIMIT 10;
+```
+
+### 38.6. Fila de Actions (Action Queue)
+
+O sistema usa uma **fila FIFO em memória** para controlar execuções concorrentes de Actions. Cada Action tem sua própria fila com capacidade máxima de **2 execuções simultâneas** (ArrayBlockingQueue).
+
+**Comportamento:**
+- Quando uma Action é disparada e já está em execução, a nova requisição entra na fila
+- O sistema faz polling a cada **1 segundo** esperando a fila liberar
+- Se o front-end não responde em **120 segundos** (timeout padrão), o sistema tenta liberar a fila
+- Um job agendado roda a cada **5 minutos** limpando filas órfãs (threads mortas)
+
+**Bug conhecido — Action travada na fila:**
+Uma Action pode ficar "travada" se a thread de execução morrer sem liberar a fila. Sintomas:
+- Usuário clica no botão e nada acontece (fica carregando infinitamente)
+- Outros usuários também não conseguem executar a mesma Action
+
+**Resolução:**
+1. Endpoint para forçar liberação: `GET /action/dropActionQueue/{actionId}`
+2. Endpoint para ver estado: `GET /action/state`
+3. Ou aguardar o cleanup automático (até 5 minutos)
+
+**IMPORTANTE:** A fila é **em memória** — NÃO existe tabela no banco para consultar. Se o servidor reiniciar, as filas são limpas automaticamente. Use os endpoints REST para diagnosticar.
+
+### 38.7. Fluxo de Investigação — Exemplo Prático
+
+```
+Cenário: Usuário reporta "erro ao importar dados"
+
+1. PRIMEIRO (sem perguntar nada):
+   a. Identificar o componente/tela envolvida
+   b. Analisar interações → encontrar a Action ou DML Action de importação
+   c. Ler o SQL da DML (STATEMENT) para entender a lógica
+   d. Consultar INT_DMLACTIONEXECUTIONLOG para ver erros recentes
+
+2. DEPOIS de analisar:
+   Perguntas DIRECIONADAS ao usuário:
+   - "Vi que a DML [nome] está falhando com erro [X]. Qual usuário executou e em que horário?"
+   - "O SQL tenta inserir na coluna Y. Pode me explicar a regra de negócio?"
+   - "Pode me enviar o arquivo/layout que tentou importar?"
+   - "Vejo que 2 contas no layout não existem na tabela Z. São contas novas?"
+
+3. Com as respostas:
+   a. Cruzar FILLEDSTATEMENT com evidências
+   b. Identificar causa raiz
+   c. Propor correção (SQL, configuração, ou regra)
+```
+
+---
+
 ## 33. Glossário Completo
 
 | Termo | Significado |
